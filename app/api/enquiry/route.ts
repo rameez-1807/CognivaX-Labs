@@ -1,7 +1,6 @@
-import { cookies } from 'next/headers'
+import { createClient as createSupabaseClient } from '@supabase/supabase-js'
 import { NextResponse } from 'next/server'
 import nodemailer from 'nodemailer'
-import { createClient } from '@/utils/supabase/server'
 import { getSupabaseEnv } from '@/lib/supabaseEnv'
 
 export const runtime = 'nodejs'
@@ -109,7 +108,8 @@ export async function POST(request: Request) {
     ? process.env.SMTP_SECURE === 'true'
     : smtpPort === 465
   const smtpUser = process.env.SMTP_USER?.trim() || ''
-  const smtpPass = process.env.SMTP_PASS?.trim() || ''
+  // Google displays App Passwords in 4-char groups with spaces; strip whitespace safely.
+  const smtpPass = (process.env.SMTP_PASS || '').replace(/\s+/g, '')
   const resendKey = process.env.RESEND_API_KEY?.trim() || ''
   const receivedAt = new Date().toISOString()
 
@@ -165,8 +165,12 @@ export async function POST(request: Request) {
       })
       emailSent = true
     } catch (error) {
-      console.error('[CognivaX Enquiry] SMTP send failed:', error)
-      emailError = `SMTP email delivery to ${toEmail} failed. Check SMTP_USER / SMTP_PASS in .env.local.`
+      const err = error as { code?: string; responseCode?: number; message?: string }
+      console.error('[CognivaX Enquiry] SMTP send failed:', err)
+      const detail = err.responseCode
+        ? `SMTP ${err.responseCode}`
+        : err.code || 'Auth/Connection error'
+      emailError = `Email failed (${detail}): verify SMTP_USER (${smtpUser}) and 16-char Google App Password in SMTP_PASS.`
     }
   } else if (resendKey) {
     try {
@@ -185,13 +189,19 @@ export async function POST(request: Request) {
       console.error('[CognivaX Enquiry] Resend send failed:', error)
       emailError = `Resend email delivery to ${toEmail} failed.`
     }
+  } else {
+    emailError = 'SMTP_PASS or RESEND_API_KEY is missing.'
   }
 
   let savedToSupabase = false
-  if (getSupabaseEnv()) {
+  let supabaseError: string | null = null
+  const supabaseEnv = getSupabaseEnv()
+
+  if (!supabaseEnv) {
+    supabaseError = 'Supabase URL/key env vars are missing.'
+  } else {
     try {
-      const cookieStore = await cookies()
-      const supabase = createClient(cookieStore)
+      const supabase = createSupabaseClient(supabaseEnv.url, supabaseEnv.key)
       const { error } = await supabase.from('enquiries').insert({
         name: enquiry.name,
         phone: enquiry.phone,
@@ -203,9 +213,11 @@ export async function POST(request: Request) {
       if (!error) {
         savedToSupabase = true
       } else {
-        console.warn('[CognivaX Enquiry] Supabase insert skipped:', error.message)
+        supabaseError = error.message
+        console.warn('[CognivaX Enquiry] Supabase insert failed:', error.message)
       }
     } catch (error) {
+      supabaseError = error instanceof Error ? error.message : 'Supabase connection error.'
       console.warn('[CognivaX Enquiry] Supabase error:', error)
     }
   }
@@ -214,9 +226,9 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         ok: false,
-        error:
-          emailError ??
-          'Email credentials (SMTP_PASS or RESEND_API_KEY) are missing and Supabase insert failed.',
+        error: [emailError, supabaseError ? `Database: ${supabaseError}` : null]
+          .filter(Boolean)
+          .join(' | '),
       },
       { status: 503 },
     )
@@ -229,9 +241,12 @@ export async function POST(request: Request) {
       toEmail,
       savedToSupabase,
       emailSent,
-      message: emailSent
-        ? `Your enquiry has been saved in Supabase and emailed directly to ${toEmail}.`
-        : `Your enquiry has been saved in Supabase. Direct email to ${toEmail} needs SMTP_PASS (or RESEND_API_KEY) configured in .env.local.`,
+      message:
+        emailSent && savedToSupabase
+          ? `Your enquiry has been saved in Supabase and emailed directly to ${toEmail}.`
+          : emailSent
+            ? `Your enquiry has been emailed to ${toEmail}. (Database note: ${supabaseError ?? 'not saved'})`
+            : `Your enquiry has been saved in Supabase. (${emailError ?? 'Email not sent'})`,
     },
     { status: 201 },
   )
