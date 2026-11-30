@@ -1,4 +1,9 @@
+import { cookies } from 'next/headers'
 import { NextResponse } from 'next/server'
+import nodemailer from 'nodemailer'
+import { createClient } from '@/utils/supabase/server'
+
+export const runtime = 'nodejs'
 
 interface EnquiryPayload {
   name?: unknown
@@ -8,14 +13,59 @@ interface EnquiryPayload {
   message?: unknown
 }
 
+const DEFAULT_RECIPIENT = 'ayushkr2003singh@gmail.com'
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 
 function sanitizeField(value: unknown, maxLength = 300): string {
   return typeof value === 'string' ? value.trim().slice(0, maxLength) : ''
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function isSupabaseConfigured(): boolean {
+  return Boolean(
+    process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() &&
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim(),
+  )
+}
+
+async function sendViaResend(params: {
+  apiKey: string
+  toEmail: string
+  replyTo: string
+  subject: string
+  text: string
+  html: string
+}): Promise<boolean> {
+  const from = process.env.RESEND_FROM_EMAIL?.trim() || 'CognivaX Labs <onboarding@resend.dev>'
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${params.apiKey}`,
+    },
+    body: JSON.stringify({
+      from,
+      to: [params.toEmail],
+      reply_to: params.replyTo,
+      subject: params.subject,
+      text: params.text,
+      html: params.html,
+    }),
+  })
+  return response.ok
+}
+
 /**
- * Accepts website enquiry submissions, validates core fields, and returns a confirmation payload.
+ * Validates website enquiry submissions, saves them to Supabase (`public.enquiries`),
+ * and emails them directly to ayushkr2003singh@gmail.com via Gmail SMTP or Resend.
  */
 export async function POST(request: Request) {
   let body: EnquiryPayload
@@ -57,14 +107,137 @@ export async function POST(request: Request) {
     )
   }
 
+  const toEmail = process.env.ENQUIRY_TO_EMAIL?.trim() || DEFAULT_RECIPIENT
+  const smtpHost = process.env.SMTP_HOST?.trim() || 'smtp.gmail.com'
+  const parsedPort = Number(process.env.SMTP_PORT || '465')
+  const smtpPort = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 465
+  const smtpSecure = process.env.SMTP_SECURE
+    ? process.env.SMTP_SECURE === 'true'
+    : smtpPort === 465
+  const smtpUser = process.env.SMTP_USER?.trim() || ''
+  const smtpPass = process.env.SMTP_PASS?.trim() || ''
+  const resendKey = process.env.RESEND_API_KEY?.trim() || ''
   const receivedAt = new Date().toISOString()
-  console.info('[CognivaX Enquiry]', { ...enquiry, receivedAt })
+
+  const subject = `New CognivaX Labs Enquiry from ${enquiry.name}`
+  const textBody = [
+    'New CognivaX Labs Website Enquiry',
+    '',
+    `Name: ${enquiry.name}`,
+    `Email: ${enquiry.email}`,
+    `Phone: ${enquiry.phone || 'Not provided'}`,
+    `Location: ${enquiry.location || 'Not provided'}`,
+    `Received At: ${receivedAt}`,
+    '',
+    'Enquiry Message:',
+    enquiry.message,
+  ].join('\n')
+
+  const htmlBody = `
+    <div style="font-family:Inter,Arial,sans-serif;background:#05070d;color:#eef2ff;padding:24px;border-radius:12px;">
+      <h2 style="margin:0 0 16px;color:#67e8f9;">New CognivaX Labs Website Enquiry</h2>
+      <table style="border-collapse:collapse;width:100%;max-width:600px;">
+        <tr><td style="padding:6px 0;color:#94a3b8;width:110px;">Name</td><td style="padding:6px 0;">${escapeHtml(enquiry.name)}</td></tr>
+        <tr><td style="padding:6px 0;color:#94a3b8;">Email</td><td style="padding:6px 0;">${escapeHtml(enquiry.email)}</td></tr>
+        <tr><td style="padding:6px 0;color:#94a3b8;">Phone</td><td style="padding:6px 0;">${escapeHtml(enquiry.phone || 'Not provided')}</td></tr>
+        <tr><td style="padding:6px 0;color:#94a3b8;">Location</td><td style="padding:6px 0;">${escapeHtml(enquiry.location || 'Not provided')}</td></tr>
+        <tr><td style="padding:6px 0;color:#94a3b8;">Received</td><td style="padding:6px 0;">${escapeHtml(receivedAt)}</td></tr>
+      </table>
+      <div style="margin-top:20px;padding:16px;background:#0f172a;border:1px solid #1e293b;border-radius:8px;">
+        <p style="margin:0 0 8px;color:#94a3b8;font-size:13px;">Enquiry Message</p>
+        <p style="margin:0;white-space:pre-wrap;line-height:1.6;">${escapeHtml(enquiry.message)}</p>
+      </div>
+    </div>
+  `
+
+  let emailSent = false
+  let emailError: string | null = null
+
+  if (smtpUser && smtpPass) {
+    try {
+      const transporter = nodemailer.createTransport({
+        host: smtpHost,
+        port: smtpPort,
+        secure: smtpSecure,
+        auth: { user: smtpUser, pass: smtpPass },
+      })
+      await transporter.sendMail({
+        from: `"CognivaX Labs Website" <${smtpUser}>`,
+        to: toEmail,
+        replyTo: enquiry.email,
+        subject,
+        text: textBody,
+        html: htmlBody,
+      })
+      emailSent = true
+    } catch (error) {
+      console.error('[CognivaX Enquiry] SMTP send failed:', error)
+      emailError = `SMTP email delivery to ${toEmail} failed. Check SMTP_USER / SMTP_PASS in .env.local.`
+    }
+  } else if (resendKey) {
+    try {
+      emailSent = await sendViaResend({
+        apiKey: resendKey,
+        toEmail,
+        replyTo: enquiry.email,
+        subject,
+        text: textBody,
+        html: htmlBody,
+      })
+      if (!emailSent) {
+        emailError = `Resend email delivery to ${toEmail} failed.`
+      }
+    } catch (error) {
+      console.error('[CognivaX Enquiry] Resend send failed:', error)
+      emailError = `Resend email delivery to ${toEmail} failed.`
+    }
+  }
+
+  let savedToSupabase = false
+  if (isSupabaseConfigured()) {
+    try {
+      const cookieStore = await cookies()
+      const supabase = createClient(cookieStore)
+      const { error } = await supabase.from('enquiries').insert({
+        name: enquiry.name,
+        phone: enquiry.phone,
+        email: enquiry.email,
+        location: enquiry.location,
+        message: enquiry.message,
+        email_sent: emailSent,
+      })
+      if (!error) {
+        savedToSupabase = true
+      } else {
+        console.warn('[CognivaX Enquiry] Supabase insert skipped:', error.message)
+      }
+    } catch (error) {
+      console.warn('[CognivaX Enquiry] Supabase error:', error)
+    }
+  }
+
+  if (!emailSent && !savedToSupabase) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          emailError ??
+          'Email credentials (SMTP_PASS or RESEND_API_KEY) are missing and Supabase insert failed.',
+      },
+      { status: 503 },
+    )
+  }
 
   return NextResponse.json(
     {
       ok: true,
       receivedAt,
-      message: 'Your enquiry has been received successfully.',
+      toEmail,
+      savedToSupabase,
+      emailSent,
+      message: emailSent
+        ? `Your enquiry has been saved in Supabase and emailed directly to ${toEmail}.`
+        : `Your enquiry has been saved in Supabase. Direct email to ${toEmail} needs SMTP_PASS (or RESEND_API_KEY) configured in .env.local.`,
     },
     { status: 201 },
   )
