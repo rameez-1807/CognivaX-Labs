@@ -1,5 +1,6 @@
 import { cookies } from 'next/headers'
 import { NextResponse } from 'next/server'
+import { getSupabaseEnv } from '@/lib/supabaseEnv'
 import { createClient } from '@/utils/supabase/server'
 
 export const runtime = 'nodejs'
@@ -148,10 +149,7 @@ async function logChatToSupabase(
   assistantReply: string,
   mode: string,
 ): Promise<void> {
-  if (
-    !process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() ||
-    !process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim()
-  ) {
+  if (!getSupabaseEnv()) {
     return
   }
 

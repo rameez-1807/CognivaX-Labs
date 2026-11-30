@@ -2,6 +2,7 @@ import { cookies } from 'next/headers'
 import { NextResponse } from 'next/server'
 import nodemailer from 'nodemailer'
 import { createClient } from '@/utils/supabase/server'
+import { getSupabaseEnv } from '@/lib/supabaseEnv'
 
 export const runtime = 'nodejs'
 
@@ -27,13 +28,6 @@ function escapeHtml(value: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;')
-}
-
-function isSupabaseConfigured(): boolean {
-  return Boolean(
-    process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() &&
-      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim(),
-  )
 }
 
 async function sendViaResend(params: {
@@ -194,7 +188,7 @@ export async function POST(request: Request) {
   }
 
   let savedToSupabase = false
-  if (isSupabaseConfigured()) {
+  if (getSupabaseEnv()) {
     try {
       const cookieStore = await cookies()
       const supabase = createClient(cookieStore)

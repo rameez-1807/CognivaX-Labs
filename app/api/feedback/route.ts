@@ -3,6 +3,7 @@ import path from 'node:path'
 import { cookies } from 'next/headers'
 import { NextResponse } from 'next/server'
 import { FeedbackItem, INITIAL_FEEDBACK } from '@/lib/cognivaxData'
+import { getSupabaseEnv } from '@/lib/supabaseEnv'
 import { createClient } from '@/utils/supabase/server'
 
 export const runtime = 'nodejs'
@@ -26,10 +27,7 @@ function sanitize(value: unknown, maxLength: number): string {
 }
 
 function isSupabaseConfigured(): boolean {
-  return Boolean(
-    process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() &&
-      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY?.trim(),
-  )
+  return Boolean(getSupabaseEnv())
 }
 
 function mapSupabaseRow(row: SupabaseFeedbackRow): FeedbackItem {
