@@ -148,11 +148,11 @@ export async function POST(request: Request) {
   let emailError: string | null = null
 
   if (smtpUser && smtpPass) {
-    try {
+    const sendWithPort = async (port: number, secure: boolean) => {
       const transporter = nodemailer.createTransport({
         host: smtpHost,
-        port: smtpPort,
-        secure: smtpSecure,
+        port,
+        secure,
         auth: { user: smtpUser, pass: smtpPass },
       })
       await transporter.sendMail({
@@ -163,14 +163,34 @@ export async function POST(request: Request) {
         text: textBody,
         html: htmlBody,
       })
+    }
+
+    try {
+      await sendWithPort(smtpPort, smtpSecure)
       emailSent = true
-    } catch (error) {
-      const err = error as { code?: string; responseCode?: number; message?: string }
-      console.error('[CognivaX Enquiry] SMTP send failed:', err)
-      const detail = err.responseCode
-        ? `SMTP ${err.responseCode}`
-        : err.code || 'Auth/Connection error'
-      emailError = `Email failed (${detail}): verify SMTP_USER (${smtpUser}) and 16-char Google App Password in SMTP_PASS.`
+    } catch (firstError) {
+      const firstErr = firstError as { code?: string; responseCode?: number }
+      const isAuthFailure = firstErr.responseCode === 535 || firstErr.code === 'EAUTH'
+
+      if (!isAuthFailure && smtpHost === 'smtp.gmail.com' && smtpPort === 465) {
+        try {
+          await sendWithPort(587, false)
+          emailSent = true
+        } catch (secondError) {
+          const err = secondError as { code?: string; responseCode?: number }
+          console.error('[CognivaX Enquiry] SMTP send failed (465 & 587):', secondError)
+          const detail = err.responseCode
+            ? `SMTP ${err.responseCode}`
+            : err.code || 'Auth/Connection error'
+          emailError = `Email failed (${detail}): verify SMTP_USER (${smtpUser}) and 16-char Google App Password in SMTP_PASS.`
+        }
+      } else {
+        console.error('[CognivaX Enquiry] SMTP send failed:', firstError)
+        const detail = firstErr.responseCode
+          ? `SMTP ${firstErr.responseCode}`
+          : firstErr.code || 'Auth/Connection error'
+        emailError = `Email failed (${detail}): verify SMTP_USER (${smtpUser}) and 16-char Google App Password in SMTP_PASS.`
+      }
     }
   } else if (resendKey) {
     try {
@@ -234,6 +254,10 @@ export async function POST(request: Request) {
     )
   }
 
+  if (emailError) {
+    console.warn('[CognivaX Enquiry] Email warning:', emailError)
+  }
+
   return NextResponse.json(
     {
       ok: true,
@@ -243,10 +267,10 @@ export async function POST(request: Request) {
       emailSent,
       message:
         emailSent && savedToSupabase
-          ? `Your enquiry has been saved in Supabase and emailed directly to ${toEmail}.`
+          ? `Your enquiry has been saved and emailed directly to ${toEmail}.`
           : emailSent
-            ? `Your enquiry has been emailed to ${toEmail}. (Database note: ${supabaseError ?? 'not saved'})`
-            : `Your enquiry has been saved in Supabase. (${emailError ?? 'Email not sent'})`,
+            ? `Your enquiry has been emailed directly to ${toEmail}.`
+            : `Your enquiry has been saved. Our team will review it shortly.`,
     },
     { status: 201 },
   )
